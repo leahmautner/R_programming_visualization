@@ -1,0 +1,250 @@
+---
+title: "Final Programming Project"
+author: "Leah Mautner (NetID: lrm8952)"
+date: "2024-12-15"
+output: pdf_document
+---
+
+# Introduction/Synopsis
+
+Many dread the inevitable chaos of travel during the days surrounding Thanksgiving. Highways become parking lots, airport lines appear endless, and last-minute delays and cancellations complicate arrivals. While this may be a nightmare for travelers, it creates a playground for infectious diseases. Close quarters in crowded transit and family gatherings allow viruses to spread rapidly, exacerbating spikes in seasonal illnesses. This analysis will examine the impact of Thanksgiving on COVID-19 cases by evaluating trends in the weeks and months preceding and following Thanksgiving in the years 2020-2022 and comparing spikes by geographic region. Understanding these patterns not only provides helpful information to public health officials, but also informs travel guidelines and our own awareness as we navigate the holiday season.
+
+Data will be cleaned, manipulated, and restructured to reflect incident and cumulative cases and deaths at the national and regional level. Detailed processes are outlined in the following sections, resulting in two final data sets: `us` and `regions`. 
+
+The problem statement will first be addressed through a series of plots. Line graphs will be used to show cumulative cases and deaths over time, incident cases and deaths by region and year, and incident cases and deaths in the week before and after Thanksgiving by region and year. Heatmaps will display the magnitude of monthly incident cases and deaths by year and region. A bar graph will present incident cases and deaths by month across time. These representations of data will aid a better understanding of the data and allow preliminary conclusions to be drawn regarding the impact of Thanksgiving and variation by region. Visualizations will include both cases and deaths, but the variability of survival time makes it difficult to assess a spike in death due to temporality.
+
+The analysis will conclude with a negative binomial regression model to obtain quantitative estimates of the impact of Thanksgiving (and regionality) on COVID-19 cases by comparing all time to the month following the holiday in 2020-2022. These results confirm what plots suggest, which is that Thanksgiving does lead to a significant increase in cases in the years 2020-2022. 
+
+# Packages Required
+```{r setup, include= TRUE, message= FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(readr) #to import .csv files
+library(tidyverse) #data cleaning/transforming/etc
+library(dplyr) #data manipulation
+library(ggplot2) #data visualization
+library(lubridate) #tools to work with dates 
+library(MASS) #for Poisson regression
+```
+
+
+# Data Preparation
+
+The data for this project were compiled by The New York Times and available through their GitHub repository (https://github.com/nytimes/covid-19-data). Its purpose was to provide a complete record of the coronavirus (COVID-19) outbreak, releasing daily, cumulative counts of COVID-19 cases in the United States at state and county levels from January 21st, 2020 to March 24th, 2023. 
+
+Information was acquired from state and local governments and health departments as available, but some data may be limited due to widespread testing shortages and variations in county reporting methodology. Counts reflect laboratory confirmed and probable cases (beginning May 7th, 2020) congruent with the standardized surveillance case definition. Revisions are made as necessary to reflect updated information. More specific collection methods and definitions can be found at https://github.com/nytimes/covid-19-data?tab=readme-ov-file. 
+
+The three files correspond with country (us.csv), state (us-states.csv), and county (us-counties-all.csv) geographic level estimates and were uploaded through the readr package. 
+```{r, echo= TRUE, warning= FALSE, results="hide"}
+us <- read_csv("us.csv")
+states <- read_csv("us-states.csv")
+counties <- read_csv("us-counties-all.csv")
+```
+
+Variable names were changed accordingly and a logical Thanksgiving day variable is added to the us and state data frames.
+```{r, echo= TRUE}
+us <- us %>% rename(cases_total = cases, deaths_total= deaths) 
+states <- states %>% rename(cases_state = cases, deaths_state= deaths) 
+
+thanksgiving_day <- as.Date(c("2020-11-26", "2021-11-25", "2022-11-24", "2023-11-23")) #identifies Thanksgiving day for each year
+
+us <- us %>% mutate(thanksgiving=date%in%thanksgiving_day)
+states <- states %>% mutate(thanksgiving=date%in%thanksgiving_day)
+```
+
+Daily incidences were added for cases and deaths at the national and state level.
+```{r, echo= TRUE}
+us <- us %>% arrange(date) %>% mutate(incident_cases= c(cases_total[1], diff(cases_total))) %>% mutate(incident_deaths = c(deaths_total[1], diff(deaths_total)))
+
+states <- states %>% arrange(date) %>% group_by(state) %>% mutate(incident_cases_state= c(cases_state[1], diff(cases_state))) %>% mutate(incident_deaths_state = c(deaths_state[1], diff(deaths_state)))
+```
+
+State regions are added to create new, clean data frame for regional counts. Note that District of Columbia, Puerto Rico, Virgin Island, Guam, Northern Mariana Island, and American Samoa were all included as states in the original data. To best reflect United States regional counts, the District of Columbia was added to the South US region and the remainder (Puerto Rico, Virgin Islands, Guam, Northern Mariana Island, and American Samoa) were dropped.
+```{r, echo= TRUE}
+state <- state.name
+region <- as.character(state.region)
+state_region <- tibble(state= state, region= region)
+state_region <- add_row(state_region, state= "District of Columbia", region= "South") #adds DC to state/region
+states <- left_join(states, state_region, by="state") #adds region to existing states df
+
+na_states <- states %>% filter(is.na(region))
+remove <- unique(na_states$state)
+print(remove) #these are the remaining states with NA region
+
+regions <- states %>% mutate(thanksgiving=date%in%thanksgiving_day) %>% filter(!state %in% remove)
+sum(is.na(regions)) #ensures there are no more missing values
+```
+
+Next, we add the thanksgiving variable and compute daily incident cases and deaths for each region by compiling their respective state data.
+```{r, echo= TRUE}
+regions <- regions %>% arrange(date) %>% group_by(date, region) %>% mutate(incident_cases_region=sum(incident_cases_state), incident_deaths_region=sum(incident_deaths_state)) %>% mutate(total_region_cases= sum(cases_state), total_region_deaths= sum(deaths_state)) %>% ungroup() 
+
+regions <- regions %>% dplyr::select(region, date, incident_cases_region, incident_deaths_region, total_region_cases, total_region_deaths, thanksgiving)
+```
+
+Since we are interested in Thanksgiving spikes by year and region, we no longer need the states dataset. The final two datasets are `us` and `regions`. 
+```{r, echo= TRUE}
+us <- as.data.frame(us)
+head(us)
+
+regions <- as.data.frame(regions)
+head(regions)
+```
+The two data frames both contain 6 variables for the date, total cumulative cases, total cumulative deaths, daily incident cases, daily incident deaths, and thanksgiving. The "regions" also contains a factored region column reflecting cumulative, raw, and standardized counts for Northeast, South, North Central, and West states. The date variable is formatted as `%Y-%m-%d`. All counts are double variables and thanksgiving is a logical variable where `TRUE` indicates Thanksgiving day.
+
+Before focusing exclusively on the dates directly surrounding Thanksgiving, brief summary statistics are included below to understand the distribution of cumulative and incident cases by year and region. It is important to note that given the data collection dates, 2020 and 2023 are not complete records (collection began 01/21/2020 and concluded 03/24/2023). 2020 is missing only 20 days and will be included in all analyses; 2023 is missing several months and does not include any November tracking, making these data irrelevant to our problem statement.
+```{r, echo= TRUE}
+us %>% mutate(year=year(date)) %>% group_by(year) %>% summarize(all_cases = sum(cases_total), all_deaths=sum(deaths_total), incident_cases=sum(incident_cases), incident_deaths=sum(incident_deaths)) %>% arrange(desc(incident_cases))
+
+regions %>% group_by(region) %>% summarize(all_cases = sum(total_region_cases), all_deaths=sum(total_region_cases), incident_cases_rate=sum(incident_cases_region), incident_deaths_rate=sum(incident_deaths_region)) %>% arrange(desc(incident_cases_rate))
+
+regions %>% mutate(year=year(date)) %>% group_by(year, region) %>% summarize(all_cases = sum(total_region_cases), all_deaths=sum(total_region_cases), incident_cases_rate=sum(incident_cases_region), incident_deaths_rate=sum(incident_deaths_region)) %>% arrange(desc(incident_cases_rate))
+```
+From these summaries, it is evident the highest number of incident cases were in 2022 and the Southern region. 
+
+
+# Exploratory Data Analysis 
+To further understand meaningful variation in this distribution, this exploratory analysis will visualization techniques including heat maps, line graphs, and bar graphs. 
+
+These begin at the macro level: cumulative cases and deaths over data collection period.
+```{r, echo= TRUE}
+mytheme <- theme(axis.title = element_text(size = 12, color = "black", face = "italic"),
+    axis.text = element_text(size = 10, color = "black"), plot.title = element_text(size = 14,
+        color = "black", face = "bold", hjust = 0.5))
+
+cum_cases <- us %>% ggplot() + geom_line(mapping = aes(x = date, y = cases_total)) + scale_x_date(date_breaks="3 month", date_labels="%m-%Y") + labs(title= "Cumulative Cases Across Time", x= "Time", y= "Cumulative Case Count") + mytheme + theme(axis.text.x = element_text(size = 8, angle = 45, hjust = 1))
+cum_cases
+
+cum_deaths <- us %>% ggplot() + geom_line(mapping = aes(x = date, y = deaths_total)) + scale_x_date(date_breaks="3 month", date_labels="%m-%Y") + labs(title= "Cumulative Deaths Across Time", x= "Time", y= "Cumulative Death Count") + mytheme + theme(axis.text.x = element_text(size = 8, angle = 45, hjust = 1))
+cum_deaths
+```
+Over time, cumulative cases and deaths both increase. Relative peaks occur roughly November 2020-June 2021 and January 2022-May 2022 for cases and January-August 2021 and February-May 2022 for deaths.
+
+Heat maps are utilized to show the magnitude of incident cases and deaths by month and across years. 
+```{r, echo= TRUE}
+us_heatmap_cases <- us %>% mutate(year=year(date), month=month(date)) %>% filter(!year== 2023) %>% group_by(month, year) %>% summarize(monthly_cases=sum(incident_cases)) %>% ungroup() 
+  
+ggplot(us_heatmap_cases) + geom_tile(mapping=aes(x=month, y=year, fill=monthly_cases)) + scale_x_continuous(breaks=1:12, labels=month.abb) + scale_fill_gradient(low="yellow", high="red") + labs(title= "Incident Cases by Month", x= "Month", y= "Year", fill= "Monthly Incident Cases") + mytheme
+
+us_heatmap_deaths <- us %>% mutate(year=year(date), month=month(date)) %>% filter(!year== 2023) %>% group_by(month, year) %>% summarize(monthly_deaths=sum(incident_deaths)) %>% ungroup() 
+
+ggplot(us_heatmap_deaths) + geom_tile(mapping=aes(x=month, y=year, fill=monthly_deaths)) + scale_x_continuous(breaks=1:12, labels=month.abb) + scale_fill_gradient(low="yellow", high="red") + labs(title= "Incident Deaths by Month", x= "Month", y= "Year", fill= "Monthly Incident Deaths") + mytheme
+```
+Incident cases and deaths over time show more precise monthly estimates. Months with the highest number of incident cases tend to fall in the identified, large-scale peaks in cumulative counts (December 2020, January 2021, December 2021, January 2022). However, less extreme increases appear to be scattered throughout the year. We would expect death rates to spike some time after cases peaked. We see this to be true to a certain extent, with the largest apparent increases in death occurring December 2020-March 2021 and September 2021-February 2022. 
+
+
+Heat maps by region will compare monthly incidence over years to assess consistency across the country.
+```{r, echo= TRUE}
+region_heatmap_cases <- regions %>% mutate(year=year(date), month=month(date)) %>% filter(!year== 2023) %>% group_by(month, year, region) %>% summarize(monthly_region_cases=sum(incident_cases_region)) %>% ungroup() 
+  
+ggplot(region_heatmap_cases) + geom_tile(mapping=aes(x=month, y=region, fill=monthly_region_cases)) + scale_x_continuous(breaks=1:12, labels=month.abb) + scale_fill_gradient(low="yellow", high="red") + labs(title= "Monthly Incident Cases by Region", x= "Month", y= "Region", fill= "Monthly Incident Cases") + mytheme + facet_wrap(~year) + theme(axis.text.x = element_text(size = 6, angle = 45, hjust = 1))
+
+region_heatmap_deaths <- regions %>% mutate(year=year(date), month=month(date)) %>% filter(!year== 2023) %>% group_by(month, year, region) %>% summarize(monthly_region_deaths=sum(incident_deaths_region)) %>% ungroup() 
+  
+ggplot(region_heatmap_deaths) + geom_tile(mapping=aes(x=month, y=region, fill=monthly_region_deaths)) + scale_x_continuous(breaks=1:12, labels=month.abb) + scale_fill_gradient(low="yellow", high="red") + labs(title= "Monthly Incident Deaths by Region", x= "Month", y= "Region", fill= "Monthly Incident Deaths") + mytheme + facet_wrap(~year) + theme(axis.text.x = element_text(size = 6, angle = 45, hjust = 1))
+```
+Regions tend to follow similar patterns, but the Southern region generally has more cases and deaths. Variations in population size may account for some of this discrepancy. Since we do not have population counts and thus can not standardize incidence rates accordingly, this remains a limitation to these analyses. 
+
+For a more continuous and sensitive representation of these data, line plots will be used to display incident cases across time at the national and regional level. To maximize readability, regional plots are separated by year. Note extreme outliers in incident deaths (April 2021 and November 2022) are unexplained, but are likely due to measurement error or correction by data collectors.
+```{r, echo= TRUE}
+mytheme <- theme(axis.title = element_text(size = 12, color = "black", face = "italic"),
+    axis.text = element_text(size = 10, color = "black"), plot.title = element_text(size = 14,
+        color = "black", face = "bold", hjust = 0.5))
+
+incident_cases <- us %>% ggplot() + geom_line(mapping = aes(x = date, y = incident_cases)) + scale_x_date(date_breaks="3 month", date_labels="%m-%Y") + labs(title= "Incident Cases Across Time", x= "Time", y= "Incident Case Count") + mytheme + theme(axis.text.x = element_text(size = 8, angle = 45, hjust = 1))
+incident_cases
+
+incident_deaths <- us %>% ggplot() + geom_line(mapping = aes(x = date, y = incident_deaths)) + scale_x_date(date_breaks="3 month", date_labels="%m-%Y") + labs(title= "Incident Deaths Across Time", x= "Time", y= "Incident Death Count") + mytheme + theme(axis.text.x = element_text(size = 8, angle = 45, hjust = 1))
+incident_deaths
+
+region_year_incidence <- regions %>% mutate(year= year(date), month=month(date)) %>% group_by(region, month, year) %>% filter(!year== 2023) %>% summarize(regions_cases= sum(incident_cases_region)) %>% ungroup() %>% ggplot() + geom_line(mapping = aes(x = month, y = regions_cases, color = region)) + scale_x_continuous(breaks=1:12, labels=month.abb) + labs(title= "Incident Regional Cases by Year", x= "Month", y= "Incident Case Count", color= "Region") + mytheme + facet_wrap("year") + theme(axis.text.x = element_text(size = 6, angle = 45, hjust = 1))
+region_year_incidence
+
+region_year_deaths <- regions %>% mutate(year= year(date), month=month(date)) %>% group_by(region, month, year) %>% filter(!year== 2023) %>% summarize(regions_deaths= sum(incident_deaths_region)) %>% ungroup() %>% ggplot() + geom_line(mapping = aes(x = month, y = regions_deaths, color = region)) + scale_x_continuous(breaks=1:12, labels=month.abb) + labs(title= "Incident Regional Deaths by Year", x= "Month", y= "Incident Death Count", color= "Region") + mytheme + facet_wrap("year") + theme(axis.text.x = element_text(size = 6, angle = 45, hjust = 1))
+region_year_deaths
+```
+Compared to the cumulative count over time, incident cases and deaths are able to create more responsive trend lines. It is clear that November of 2020 and 2021 both mark significant increases, continuing until February of 2021 and 2022. Additionally, counts rise in August of 2021 and 2022. It is possible these are consequences of Thanksgiving and the school year. The lack of activity in August of 2020 and November of 2022 contradict apparent trends, but may be indicative of external factors such as quarantine or vaccines. 
+
+The regional incidence plot displays a greater number of smaller peaks through out the year. While West and North Central follow a similar distribution (of smaller magnitude) to the South throughout the year, the Northeast are more consistent, wavering during only the largest of national spikes. The association between cases and deaths are more apparent in these plots as compared to cumulative line graphs and incident heat maps. Interestingly, though, the highest incidence of deaths does not follow that of cases. While we do see a peak November 2021-March 2022, it stronger in the months of November 2020-March 2021. Though it remains speculation at this point, the marked increases after Thanksgiving are consistent and apparent in both 2020 and 2021. There is more variation by region in incident deaths as compared to incident cases. The Southern spikes are significantly larger than their regional counterparts, especially in September/October of 2021.
+
+
+An all-encompassing bar graph shows incident cases and deaths by month and year.
+```{r, echo= TRUE}
+us_incidence_monthly <- us %>% mutate(year=year(date), month=month(date)) %>% group_by(month, year) %>% summarize(monthly_cases=sum(incident_cases), monthly_deaths=sum(incident_deaths)) %>% ungroup() %>% pivot_longer(cols=c(monthly_cases, monthly_deaths), names_to="count_type", values_to="count") %>% ggplot() + geom_bar(mapping=aes(x=factor(month), y=count, fill= count_type), stat="identity", position="dodge") + scale_x_discrete(labels=month.abb) + scale_fill_manual(values=c("monthly_cases"= "blue", "monthly_deaths"="purple"), labels=c("Monthly Incident Cases", "Monthly Incident Deaths")) + labs(title= "Incident Cases and Deaths by Month", x= "Month", y= "Incident Count") + mytheme + facet_wrap(~year, ncol=2) + theme(axis.text.x = element_text(size = 5, angle = 45, hjust = 1)) 
+us_incidence_monthly #difficult to view with January 2022
+
+us_incidence_monthly + coord_cartesian(ylim=c(0,5000000)) #zooms plot so y-scale max=5,000,000
+
+table <- us %>% mutate(year=year(date), month=month(date)) %>% group_by(month, year) %>% summarize(monthly_cases=sum(incident_cases), monthly_deaths=sum(incident_deaths)) %>% mutate(month=factor(month, levels=1:12, labels=month.abb)) %>% ungroup() 
+
+print(split(table, table$year))
+```
+Month by month variation is most distinct in this format. It is clear December 2020 & 2021 and January 2021 & 2022 have the highest number of incident cases. Tables with these numbers are also included to verify. This suggests cases (and deaths) are impacted by Thanksgiving, but more conclusive analyses are necessary before confirming this to be true.
+ 
+ 
+Plots will be narrowed to a shorter window of time for more a more precise comparison. Filtered dataframes for us and regional counts will reflect only the one month before and after Thanksgiving day 2020-2021.
+```{r, echo= TRUE}
+thanksgiving_monthrange <- us %>% filter(thanksgiving) %>% mutate(start= date-months(1), end=date+months(1))
+
+filtered_us_df <- us %>% rowwise() %>% filter(any(date >=thanksgiving_monthrange$start & date <=thanksgiving_monthrange$end)) %>% ungroup()
+
+thanksgiving_month_range <- regions %>% filter(thanksgiving) %>% mutate(start= date-months(1), end=date+months(1))
+
+filtered_regions_df <- regions %>% rowwise() %>% filter(any(date >=thanksgiving_monthrange$start & date <=thanksgiving_monthrange$end)) %>% ungroup()
+```
+
+
+The vertical red lines denote the respective year Thanksgiving Day for reference.
+```{r, echo= TRUE}
+thanksgiving_days <- tibble(year= c(2020, 2021, 2022), month= c(11, 11, 11), day=c(26, 25, 24))
+
+thanksgiving_day <- c("2020-11-26", "2021-11-25", "2022-11-24")
+
+daily_incidence_cases <- filtered_us_df %>% mutate(year=year(date)) %>% group_by(date, year) %>% summarize(daily_cases= sum(incident_cases)) %>% ungroup() %>% ggplot() + geom_line(mapping = aes(x = date, y = daily_cases)) + labs(title= "Incident Cases by Day", x= "Day", y= "Incident Case Count") + mytheme + facet_wrap(~year, scales="free_x") + geom_vline(data=filtered_us_df %>% mutate(year=year(date)) %>% filter(thanksgiving == TRUE), aes(xintercept= as.numeric(date)), color="red") + scale_x_date(date_breaks="1 week", date_labels="%m-%d") + theme(axis.text.x = element_text(size = 8, angle = 45, hjust = 1))
+daily_incidence_cases
+
+daily_incidence_deaths <- filtered_us_df %>% mutate(year=year(date)) %>% group_by(date, year) %>% summarize(daily_cases= sum(incident_deaths)) %>% ungroup() %>% ggplot() + geom_line(mapping = aes(x = date, y = daily_cases)) + labs(title= "Incident Deaths by Day", x= "Day", y= "Incident Death Count") + mytheme + facet_wrap(~year, scales="free_x") + geom_vline(data=filtered_us_df %>% mutate(year=year(date)) %>% filter(thanksgiving == TRUE), aes(xintercept= as.numeric(date)), color="red") + scale_x_date(date_breaks="1 week", date_labels="%m-%d") + theme(axis.text.x = element_text(size = 8, angle = 45, hjust = 1))
+daily_incidence_deaths
+```
+There is a marked increase in daily incident cases following Thanksgiving day of each respective year. This pattern does not hold true for deaths (with the exception of 2021). There is also a notable spike in early November of 2022, prior to the holiday and related travels. 
+
+```{r, echo= TRUE}
+daily_regional_incidence_cases <- filtered_regions_df %>% mutate(year=year(date)) %>% group_by(region, year, date) %>% summarize(daily_cases= sum(incident_cases_region)) %>% ungroup() %>% ggplot() + geom_line(mapping = aes(x = date, y = daily_cases)) + labs(title= "Regional Daily Incident Cases", x= "Day", y= "Incident Case Count") + mytheme + facet_grid(rows=vars(region), cols=vars(year), scale="free_x") + geom_vline(data=filtered_us_df %>% mutate(year=year(date)) %>% filter(thanksgiving == TRUE), aes(xintercept= as.numeric(date)), color="red") + scale_x_date(date_breaks="1 week", date_labels="%m-%d") + theme(axis.text.x = element_text(size = 6, angle = 45, hjust = 1)) + theme(axis.text.y = element_text(size = 6, hjust = 1))
+daily_regional_incidence_cases
+
+daily_regional_incidence_deaths <- filtered_regions_df %>% mutate(year=year(date)) %>% group_by(region, year, date) %>% summarize(daily_deaths= sum(incident_deaths_region)) %>% ungroup() %>% ggplot() + geom_line(mapping = aes(x = date, y = daily_deaths)) + labs(title= "Regional Daily Incident Deaths", x= "Day", y= "Incident Death Count") + mytheme + facet_grid(rows=vars(region), cols=vars(year), scale="free_x") + geom_vline(data=filtered_us_df %>% mutate(year=year(date)) %>% filter(thanksgiving == TRUE), aes(xintercept= as.numeric(date)), color="red") + scale_x_date(date_breaks="1 week", date_labels="%m-%d") + theme(axis.text.x = element_text(size = 6, angle = 45, hjust = 1)) + theme(axis.text.y = element_text(size = 6, hjust = 1))
+daily_regional_incidence_deaths
+```
+However, looking by region, this is inconsistent and not necessarily responsive to Thanksgiving. In 2021 all four regions show some form of increased incident cases, as well as Southern and Western regions in 2020 and 2022. The pre-holiday 2022 death spike is notable across regions. This may skew previous conclusions drawn from monthly summaries.
+
+Despite five different data visualization techniques, it is unclear whether it is truly Thanksgiving accounting for increases in cases and deaths. So, what is it? A latent period? Christmas? Cold weather? For a more definitive conclusion, a negative binomial regression model will evaluate Thanksgiving day impact on COVID-19 cases by comparing the month following the holiday to all time, as well as evaluating regional differences through an interaction term of thanksgiving*region. The negative binomial model is used to account for overdispersion in the incident case data.
+```{r, echo=TRUE}
+#adds binary variable for 1 month period following Thanksgiving and removes negative values 
+us %>% filter(thanksgiving) %>% mutate(end=date+months(1))
+us_modeldata <- us %>% filter(incident_cases >=0) %>% mutate(thanksgiving_period=ifelse(date >= as.Date("2020-11-26") & date <= as.Date("2020-12-26"), 1, ifelse(date >= as.Date("2021-11-25") & date <= as.Date("2021-12-25"), 1, ifelse(date >= as.Date("2022-11-24") & date <= as.Date("2020-12-24"), 1, 0))))
+
+regions_modeldata <- regions %>% filter(incident_cases_region >= 0) %>% mutate(thanksgiving_period=ifelse(date >= as.Date("2020-11-26") & date <= as.Date("2020-12-26"), 1, ifelse(date >= as.Date("2021-11-25") & date <= as.Date("2021-12-25"), 1, ifelse(date >= as.Date("2022-11-24") & date <= as.Date("2020-12-24"), 1, 0))))
+
+us_model <- glm.nb(incident_cases ~ date + thanksgiving_period, data=us_modeldata)
+summary(us_model)
+regions_modeldata$region <- as.factor(regions_modeldata$region)
+regions_modeldata$region <- relevel(regions_modeldata$region, ref = "South")
+region_model <- glm.nb(incident_cases_region ~ date + thanksgiving_period + region + thanksgiving_period*region, data=regions_modeldata)
+summary(region_model)
+```
+These negative binomial models confirm that there is a significant spike following Thanksgiving day. There are statistically significant increases in the number of incident cases over time, but particularly following Thanksgiving. The 1-month period following the holiday increases incident cases by a factor of [exp(0.7913)]= 2.21. 
+
+The model including region and an interaction term for thanksgiving_period and region confirm that the period following Thanksgiving marks a significant increase in incident cases by a factor of [exp(4.383e-01)]= 1.55, controlling for region. As expected, North Central, Northeast, and West regions had fewer incident cases regardless of time as compared to the South. Interestingly, the coefficients for thanksgiving_period*region suggest the effect of Thanksgiving is stronger in the North Central, Northeast, and West regions compared to the reference group, the South. 
+
+# Summary
+
+This project assessed the impact of Thanksgiving on COVID-19 cases and compared spikes across regions using New York Times data tracking daily cumulative counts of cases and deaths in the US from January 21st, 2020 to March 24th, 2023. This exploratory analysis enhanced our understanding of the COVID-19 pandemic's distribution of cases and deaths, evaluating trends through visualization tools and negative binomial regression. The plots, especially line graphs representing incident cases and deaths, show notable spikes following Thanksgiving. Increases in cases, but not deaths, were also observed around the start of the school year. This is presumably because students made up the majority of cases and are less likely to die. Deaths were included in graphs, but not models, as temporal variability and confounding circumstances make it difficult to discern the origin of supposed increases. 
+
+Visual regional comparisons show the South having a higher amount of cases and more extreme spikes, but generally similar ebbs and flows to North Central, Northeast, and West regions. The Northeast had the most divergence from these trends. Conclusions regarding regions were limited, as cumulative and incident counts were not standardized to population size.  
+
+Models confirm a statistically significant spike in cases in the one month period following Thanksgiving in 2020-2022 by a factor of 2.21. Additionally, a regional model including an interaction term suggests this trend is strongest in the North Central and Northeast regions. It was unexpected to observe negative coefficients for regional cases and positive coefficients for the interaction term as compared to the reference, the South.
+
+The findings of this project confirm Thanksgiving has a significant impact on incident COVID-19 cases, the magnitude of which differs by geographic region. This encourages both travelers and traveling agencies (airports, trains, etc) take necessary health precautions to reduce this spread. Though there may be fewer COVID-19 cases, we can assume other infectious disease operate similarly. 
+
+There were several limitations in these analyses, largely stemming from the scope of data. For example, including detailed information on Thanksgiving-related travels would alllow for comparison between groups such as travelers vs. non-travelers, and variation by region, time, and mode of transportation. Additionally, there are a lot of factors that may heighten an individual's chance of having COVID-19. Adjusting for sociodemographic and health characteristics (i.e., age, gender, health insurance, pre-existing conditions) would help restrict the influence of external variables Though data collectors attempted to measure daily cases and deaths as accurately as possible, it is possible these counts do not reflect true values, especially in instances where data was imputed (ex. negative death count in March 2022). Regional estimates would benefit from population counts to standardize incidence rates. Finally, a better understanding of survival time and its association with incident cases may allow findings to be extended to deaths.
+
+Note on repeated `summarize()` message: `ungroup()` was used in the pipeline operator as opposed to the `.groups="drop"` inside `group_by()` function. To my knowledge these do the same thing.
